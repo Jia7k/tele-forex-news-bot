@@ -9,7 +9,7 @@ fs.mkdirSync(path.dirname(storePath), { recursive: true });
 const adapter = new FileSync(storePath);
 const db = low(adapter);
 
-db.defaults({ sentEvents: [], lastFetch: null }).write();
+db.defaults({ sentEvents: [] }).write();
 
 const normalizeEventId = (eventId) => (
   eventId === null || eventId === undefined ? '' : String(eventId)
@@ -55,9 +55,4 @@ module.exports = {
     db.set('sentEvents', keptEvents).write();
     return originalEvents.length - keptEvents.length;
   },
-  getSentEventCount: () => getSentEvents().length,
-  setLastFetch: (t) => db.set('lastFetch', t).write(),
-  getLastFetch: () => db.get('lastFetch').value(),
-  getQolState: () => JSON.parse(JSON.stringify(db.get('qol').value() || {})),
-  saveQolState: (state) => db.set('qol', JSON.parse(JSON.stringify(state))).write(),
 };

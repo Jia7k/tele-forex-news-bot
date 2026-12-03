@@ -2,7 +2,6 @@ const moment = require('moment-timezone');
 require('dotenv').config({ quiet: true });
 
 const { config } = require('./config');
-const { getGoldOutlook } = require('./goldOutlook');
 
 const TARGET_TZ = config.targetTz;
 const MONTHS = {
@@ -57,13 +56,15 @@ const getReleaseUpdateEvents = (events, pendingEvents = []) => {
 };
 
 const getReleaseDedupeId = (ev) => {
-  const eventId = ev.id || [ev.currency, ev.eventName, ev.dateStr, ev.timeText]
-    .map(normalizeText)
-    .filter(Boolean)
-    .join(':');
+  const timeMs = getTimedEventTimestampMs(ev);
+  const timeKey = timeMs ?
+    String(Math.floor(timeMs / 1000)) :
+    [ev.dateStr, ev.timeText].map((v) => normalizeText(v).toLowerCase()).filter(Boolean).join(':');
+  const currency = normalizeText(ev.currency).toLowerCase();
+  const eventName = normalizeText(ev.eventName).toLowerCase();
   const actual = hasDataValue(ev.actual) ? normalizeText(ev.actual) : 'pending';
 
-  return `release:${eventId}:actual:${actual}`;
+  return `release:${currency}:${eventName}:${timeKey}:actual:${actual}`;
 };
 
 const extractDatePart = (dateStr) => {
@@ -119,6 +120,17 @@ const getTimestampMoment = (ev) => {
   return m.isValid() ? m : null;
 };
 
+const getTimedEventTimestampMs = (ev) => {
+  const cleanTime = normalizeText(ev.timeText).toLowerCase();
+  if (cleanTime.includes('tentative') || cleanTime.includes('day') || cleanTime.includes('cancel')) return null;
+
+  return (
+    getTimestampMoment(ev)?.valueOf() ??
+    parseTimeText(ev.dateStr, ev.timeText, ev.year)?.getTime() ??
+    null
+  );
+};
+
 const formatEventTime = (ev) => {
   const cleanTime = normalizeText(ev.timeText).toLowerCase();
   const timezoneLabel = getTimezoneLabel();
@@ -148,46 +160,25 @@ const getImpactIcon = (impact) => {
   return '⚪️';
 };
 
-const withReleaseTimestamp = (ev) => ({
-  ...ev,
-  timestamp: getTimestampMoment(ev)?.valueOf() ??
-    parseTimeText(ev.dateStr, ev.timeText, ev.year)?.getTime(),
-});
-
-const getEventGoldOutlook = (ev, options = {}) => getGoldOutlook(withReleaseTimestamp(ev), {
-    ...options,
-    contextEvents: (options.contextEvents || []).map(withReleaseTimestamp),
-  });
-const formatGoldOutlook = (ev, options) => {
-  const outlook = getEventGoldOutlook(ev, options);
-  const labels = { long: 'LONG', short: 'SHORT', wait: 'WAIT', neutral: 'NEUTRAL' };
-  return `└ Gold : <b>${labels[outlook.bias] || 'NEUTRAL'}</b>`;
-};
-
-const formatEventMessage = (ev, options = {}) => {
+const formatEventMessage = (ev) => {
   const impactIcon = getImpactIcon(ev.impact);
-
   const actual = hasDataValue(ev.actual) ? `<b>${escapeHtml(ev.actual)}</b>` : '--';
   const forecast = hasDataValue(ev.forecast) ? escapeHtml(ev.forecast) : '--';
   const previous = hasDataValue(ev.previous) ? escapeHtml(ev.previous) : '--';
   const currency = escapeHtml(ev.currency);
   const eventName = escapeHtml(ev.eventName);
-  const surprise = getSurpriseText(ev);
-  const surpriseLine = surprise ? `\n├ ${surprise}` : '';
 
-  return `\n${impactIcon} <b>${currency} - ${eventName}</b>\n├ Act: ${actual}\n├ Fcst: ${forecast}\n├ Prev: ${previous}${surpriseLine}\n${formatGoldOutlook(ev, options)}\n`;
+  return `\n${impactIcon} <b>${currency} - ${eventName}</b>\n├ Act: ${actual}\n├ Fcst: ${forecast}\n└ Prev: ${previous}\n`;
 };
 
 const buildEventAlertBatches = (events, {
   heading,
-  phase = 'release',
-  contextEvents = events,
-  maxLength = config.telegramMessageChunkSize,
+  maxLength = 3800,
 }) => {
   const batches = [];
   let batch = { text: heading, events: [] };
   for (const ev of events) {
-    const message = formatEventMessage(ev, { phase, contextEvents });
+    const message = formatEventMessage(ev);
     if (batch.events.length > 0 && batch.text.length + message.length > maxLength) {
       batches.push(batch);
       batch = { text: heading, events: [] };
@@ -199,94 +190,18 @@ const buildEventAlertBatches = (events, {
   return batches;
 };
 
-const parseMetricValue = (str) => {
-  if (!hasDataValue(str)) return null;
-
-  const match = String(str).replace(/,/g, '').match(/(-?\d+(?:\.\d+)?)\s*([KMBT%])?/i);
-  if (!match) return null;
-
-  const suffix = (match[2] || '').toUpperCase();
-  const multipliers = { K: 1e3, M: 1e6, B: 1e9, T: 1e12, '%': 1 };
-
-  return {
-    raw: parseFloat(match[1]),
-    suffix,
-    value: parseFloat(match[1]) * (multipliers[suffix] || 1),
-  };
-};
-
-const cleanNumber = (str) => {
-  const metric = parseMetricValue(str);
-  return metric ? metric.value : null;
-};
-
-const formatDelta = (delta, suffix) => {
-  const sign = delta > 0 ? '+' : '';
-  const divisors = { K: 1e3, M: 1e6, B: 1e9, T: 1e12, '%': 1 };
-  const divisor = divisors[suffix] || 1;
-  const scaledDelta = delta / divisor;
-  const absDelta = Math.abs(scaledDelta);
-  const decimals = absDelta !== 0 && absDelta < 10 ? 2 : 1;
-  const rounded = Number(scaledDelta.toFixed(decimals));
-
-  return `${sign}${rounded}${suffix}`;
-};
-
-const getSurpriseText = (ev) => {
-  const actual = parseMetricValue(ev.actual);
-  const forecast = parseMetricValue(ev.forecast);
-
-  if (!actual || !forecast) return '';
-
-  const delta = actual.value - forecast.value;
-  const direction = delta > 0 ? 'Higher than forecast' : delta < 0 ? 'Lower than forecast' : 'In line with forecast';
-  const suffix = actual.suffix === forecast.suffix ? actual.suffix : '';
-
-  return `Surprise: ${escapeHtml(direction)} (${escapeHtml(formatDelta(delta, suffix))})`;
-};
-
-const generateChartUrl = (ev) => {
-  const prev = cleanNumber(ev.previous);
-  const fcst = cleanNumber(ev.forecast);
-  const act = cleanNumber(ev.actual);
-
-  if (act === null) return null;
-  const actColor = act >= (fcst !== null ? fcst : prev) ? 'rgba(46, 204, 113, 0.8)' : 'rgba(231, 76, 60, 0.8)';
-
-  const chartConfig = {
-    type: 'bar',
-    data: {
-      labels: ['Previous', 'Forecast', 'Actual'],
-      datasets: [{
-        label: 'Reported Value',
-        data: [prev || 0, fcst || prev || 0, act],
-        backgroundColor: ['rgba(149, 165, 166, 0.8)', 'rgba(52, 152, 219, 0.8)', actColor]
-      }]
-    },
-    options: {
-      title: { display: true, text: `${ev.currency} - ${ev.eventName}` },
-      legend: { display: false }
-    }
-  };
-
-  const encodedConfig = encodeURIComponent(JSON.stringify(chartConfig));
-  return `https://quickchart.io/chart?w=500&h=300&c=${encodedConfig}&bkg=white`;
-};
-
 module.exports = {
   buildEventAlertBatches,
   parseDateText,
   parseTimeText,
+  getTimestampMoment,
+  getTimedEventTimestampMs,
   formatEventMessage,
   formatEventTime,
-  generateChartUrl,
-  getSurpriseText,
-  getEventGoldOutlook,
   escapeHtml,
   getImpactIcon,
   getTimezoneLabel,
   hasDataValue,
-  parseMetricValue,
   getReleaseDedupeId,
   getReleaseUpdateEvents,
   shouldWaitForActualValue,

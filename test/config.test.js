@@ -1,117 +1,87 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const {
-  parseBoolean,
-  parseChatIds,
-  parseFallbackProvider,
-  parseList,
-  parseScrapeDelaySeconds,
-  parseTelegramPollingErrorLogThrottleSeconds,
-  parseTelegramPollingIntervalMs,
-  parseTelegramPollingTimeoutSeconds,
-  parseTelegramMode,
-} = require('../src/config');
+const { parseInteger, parseList } = require('../src/config');
 
-test('parseChatIds trims comma-separated chat ids', () => {
-  assert.deepEqual(parseChatIds('123, -456,789 ,'), ['123', '-456', '789']);
-});
+const loadConfigFresh = (envOverrides) => {
+  const keys = Object.keys(envOverrides);
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(envOverrides)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+
+  const resolved = require.resolve('../src/config');
+  delete require.cache[resolved];
+  try {
+    return require('../src/config');
+  } finally {
+    delete require.cache[resolved];
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+};
 
 test('parseList trims comma-separated filter values', () => {
   assert.deepEqual(parseList('USD, EUR, High ,'), ['USD', 'EUR', 'High']);
+  assert.deepEqual(parseList(''), []);
 });
 
-test('parseBoolean accepts common env-style boolean values', () => {
-  process.env.TEST_BOOLEAN = 'off';
-  assert.equal(parseBoolean('TEST_BOOLEAN', true), false);
+test('parseInteger validates bounds and falls back when unset', () => {
+  const previous = process.env.TEST_INT;
+  try {
+    delete process.env.TEST_INT;
+    assert.equal(parseInteger('TEST_INT', 5, { min: 0 }), 5);
 
-  process.env.TEST_BOOLEAN = 'yes';
-  assert.equal(parseBoolean('TEST_BOOLEAN', false), true);
+    process.env.TEST_INT = '12';
+    assert.equal(parseInteger('TEST_INT', 5, { min: 0, max: 23 }), 12);
 
-  delete process.env.TEST_BOOLEAN;
-  assert.equal(parseBoolean('TEST_BOOLEAN', true), true);
+    process.env.TEST_INT = '-1';
+    assert.throws(() => parseInteger('TEST_INT', 5, { min: 0 }), /at least 0/);
+
+    process.env.TEST_INT = '24';
+    assert.throws(() => parseInteger('TEST_INT', 5, { min: 0, max: 23 }), /at most 23/);
+
+    process.env.TEST_INT = 'abc';
+    assert.throws(() => parseInteger('TEST_INT', 5), /must be an integer/);
+  } finally {
+    if (previous === undefined) delete process.env.TEST_INT;
+    else process.env.TEST_INT = previous;
+  }
 });
 
-test('parseTelegramMode supports mode and polling compatibility flags', () => {
-  const oldMode = process.env.TELEGRAM_MODE;
-  const oldPolling = process.env.TELEGRAM_POLLING;
+test('TELEGRAM_MODE=disabled disables Telegram delivery while polling/unset keeps it enabled', () => {
+  const disabled = loadConfigFresh({ TELEGRAM_MODE: 'disabled' });
+  assert.equal(disabled.config.telegram.enabled, false);
 
-  process.env.TELEGRAM_MODE = 'webhook';
-  assert.equal(parseTelegramMode(), 'webhook');
+  const polling = loadConfigFresh({ TELEGRAM_MODE: 'polling' });
+  assert.equal(polling.config.telegram.enabled, true);
 
-  delete process.env.TELEGRAM_MODE;
-  process.env.TELEGRAM_POLLING = 'false';
-  assert.equal(parseTelegramMode(), 'disabled');
-
-  delete process.env.TELEGRAM_POLLING;
-  assert.equal(parseTelegramMode(), 'polling');
-
-  if (oldMode === undefined) delete process.env.TELEGRAM_MODE;
-  else process.env.TELEGRAM_MODE = oldMode;
-
-  if (oldPolling === undefined) delete process.env.TELEGRAM_POLLING;
-  else process.env.TELEGRAM_POLLING = oldPolling;
+  const unset = loadConfigFresh({ TELEGRAM_MODE: undefined });
+  assert.equal(unset.config.telegram.enabled, true);
 });
 
-test('parseFallbackProvider supports disabled and tradingeconomics modes', () => {
-  const oldProvider = process.env.FALLBACK_PROVIDER;
+test('validateConfig requires token, chat id, and valid TARGET_TZ', () => {
+  const missingToken = loadConfigFresh({
+    TELEGRAM_BOT_TOKEN: '',
+    TELEGRAM_TOKEN: '',
+    TELEGRAM_CHAT_ID: '123',
+  });
+  assert.throws(() => missingToken.validateConfig(), /TELEGRAM_BOT_TOKEN/);
 
-  delete process.env.FALLBACK_PROVIDER;
-  assert.equal(parseFallbackProvider(), 'none');
+  const badTz = loadConfigFresh({
+    TELEGRAM_BOT_TOKEN: 'token',
+    TELEGRAM_CHAT_ID: '123',
+    TARGET_TZ: 'Invalid/Zone',
+  });
+  assert.throws(() => badTz.validateConfig(), /TARGET_TZ/);
 
-  process.env.FALLBACK_PROVIDER = 'tradingeconomics';
-  assert.equal(parseFallbackProvider(), 'tradingeconomics');
-
-  process.env.FALLBACK_PROVIDER = 'invalid';
-  assert.throws(() => parseFallbackProvider(), /FALLBACK_PROVIDER/);
-
-  if (oldProvider === undefined) delete process.env.FALLBACK_PROVIDER;
-  else process.env.FALLBACK_PROVIDER = oldProvider;
-});
-
-test('parseScrapeDelaySeconds defaults to an early first result scrape', () => {
-  const oldDelay = process.env.SCRAPE_DELAY_SECONDS;
-
-  delete process.env.SCRAPE_DELAY_SECONDS;
-  assert.equal(parseScrapeDelaySeconds(), 5);
-
-  process.env.SCRAPE_DELAY_SECONDS = '8';
-  assert.equal(parseScrapeDelaySeconds(), 8);
-
-  process.env.SCRAPE_DELAY_SECONDS = '0';
-  assert.equal(parseScrapeDelaySeconds(), 0);
-
-  if (oldDelay === undefined) delete process.env.SCRAPE_DELAY_SECONDS;
-  else process.env.SCRAPE_DELAY_SECONDS = oldDelay;
-});
-
-test('Telegram polling retry settings default to calmer long polling', () => {
-  const oldInterval = process.env.TELEGRAM_POLLING_INTERVAL_MS;
-  const oldTimeout = process.env.TELEGRAM_POLLING_TIMEOUT_SECONDS;
-  const oldThrottle = process.env.TELEGRAM_POLLING_ERROR_LOG_THROTTLE_SECONDS;
-
-  delete process.env.TELEGRAM_POLLING_INTERVAL_MS;
-  delete process.env.TELEGRAM_POLLING_TIMEOUT_SECONDS;
-  delete process.env.TELEGRAM_POLLING_ERROR_LOG_THROTTLE_SECONDS;
-
-  assert.equal(parseTelegramPollingIntervalMs(), 5000);
-  assert.equal(parseTelegramPollingTimeoutSeconds(), 30);
-  assert.equal(parseTelegramPollingErrorLogThrottleSeconds(), 60);
-
-  process.env.TELEGRAM_POLLING_INTERVAL_MS = '8000';
-  process.env.TELEGRAM_POLLING_TIMEOUT_SECONDS = '45';
-  process.env.TELEGRAM_POLLING_ERROR_LOG_THROTTLE_SECONDS = '10';
-
-  assert.equal(parseTelegramPollingIntervalMs(), 8000);
-  assert.equal(parseTelegramPollingTimeoutSeconds(), 45);
-  assert.equal(parseTelegramPollingErrorLogThrottleSeconds(), 10);
-
-  if (oldInterval === undefined) delete process.env.TELEGRAM_POLLING_INTERVAL_MS;
-  else process.env.TELEGRAM_POLLING_INTERVAL_MS = oldInterval;
-
-  if (oldTimeout === undefined) delete process.env.TELEGRAM_POLLING_TIMEOUT_SECONDS;
-  else process.env.TELEGRAM_POLLING_TIMEOUT_SECONDS = oldTimeout;
-
-  if (oldThrottle === undefined) delete process.env.TELEGRAM_POLLING_ERROR_LOG_THROTTLE_SECONDS;
-  else process.env.TELEGRAM_POLLING_ERROR_LOG_THROTTLE_SECONDS = oldThrottle;
+  const valid = loadConfigFresh({
+    TELEGRAM_BOT_TOKEN: 'token',
+    TELEGRAM_CHAT_ID: '123',
+    TARGET_TZ: 'Asia/Singapore',
+  });
+  assert.doesNotThrow(() => valid.validateConfig());
 });

@@ -4,14 +4,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  buildEventAlertBatches,
   formatEventMessage,
   formatEventTime,
   getReleaseUpdateEvents,
   getReleaseDedupeId,
-  getSurpriseText,
+  getTimedEventTimestampMs,
   hasDataValue,
   parseDateText,
-  parseMetricValue,
   parseTimeText,
   shouldSendReleaseUpdate,
   shouldWaitForActualValue,
@@ -38,6 +38,29 @@ test('parseTimeText parses current Forex Factory date formats', () => {
 
 test('parseTimeText ignores tentative events', () => {
   assert.equal(parseTimeText('Thu Jul 2', 'Tentative', 2026), null);
+});
+
+test('getTimedEventTimestampMs ignores All Day, Tentative, and Cancelled events', () => {
+  assert.equal(
+    getTimedEventTimestampMs({ dateStr: 'Thu Jul 2', timeText: 'All Day', year: 2026, timestamp: 1782950400 }),
+    null
+  );
+  assert.equal(
+    getTimedEventTimestampMs({ dateStr: 'Thu Jul 2', timeText: 'Day 1', year: 2026 }),
+    null
+  );
+  assert.equal(
+    getTimedEventTimestampMs({ dateStr: 'Thu Jul 2', timeText: 'Tentative', year: 2026 }),
+    null
+  );
+  assert.equal(
+    getTimedEventTimestampMs({ dateStr: 'Thu Jul 2', timeText: 'Cancelled', year: 2026, timestamp: 1782950400 }),
+    null
+  );
+  assert.equal(
+    getTimedEventTimestampMs({ dateStr: 'Thu Jul 2', timeText: '8:30am', year: 2026 }),
+    Date.parse('2026-07-02T00:30:00.000Z')
+  );
 });
 
 test('parseDateText keeps tentative events on the Singapore report date', () => {
@@ -67,7 +90,7 @@ test('formatEventTime labels output in Singapore time', () => {
   );
 });
 
-test('formatEventMessage escapes Telegram HTML values', () => {
+test('formatEventMessage escapes Telegram HTML values without Gold outlook lines', () => {
   const message = formatEventMessage({
     impact: 'High',
     currency: 'USD',
@@ -80,6 +103,7 @@ test('formatEventMessage escapes Telegram HTML values', () => {
   assert.match(message, /USD - A &amp; B &lt;Test&gt;/);
   assert.match(message, /<b>1 &lt; 2<\/b>/);
   assert.match(message, /A&amp;B/);
+  assert.doesNotMatch(message, /Gold :/);
 });
 
 test('formatEventMessage treats placeholder actual values as missing', () => {
@@ -94,6 +118,20 @@ test('formatEventMessage treats placeholder actual values as missing', () => {
 
   assert.match(message, /├ Act: --/);
   assert.doesNotMatch(message, /<b>--<\/b>/);
+});
+
+test('buildEventAlertBatches splits events when exceeding maxLength', () => {
+  const events = [
+    { impact: 'High', currency: 'USD', eventName: 'CPI m/m', actual: '0.4%', forecast: '0.3%', previous: '0.2%' },
+    { impact: 'High', currency: 'USD', eventName: 'Core CPI m/m', actual: '0.3%', forecast: '0.3%', previous: '0.2%' },
+  ];
+  const heading = '📢 <b>Release:</b>\n';
+  const singleSize = heading.length + formatEventMessage(events[0]).length;
+
+  const batches = buildEventAlertBatches(events, { heading, maxLength: singleSize + 5 });
+  assert.equal(batches.length, 2);
+  assert.equal(batches[0].events.length, 1);
+  assert.equal(batches[1].events.length, 1);
 });
 
 test('hasDataValue rejects common calendar placeholders', () => {
@@ -187,43 +225,29 @@ test('getReleaseUpdateEvents includes statement rows after value-bearing release
   );
 });
 
-test('getReleaseDedupeId includes actual value', () => {
-  const baseEvent = {
+test('getReleaseDedupeId is source-independent across feed and HTML IDs and includes actual value', () => {
+  const htmlEvent = {
     id: '148862',
     currency: 'NZD',
     eventName: 'Official Cash Rate',
     dateStr: 'Wed Jul 8',
+    year: 2026,
     timeText: '10:00am',
+    timestamp: 1783476000,
     actual: '2.25%',
+  };
+  const feedEvent = {
+    ...htmlEvent,
+    id: 'feed:wed jul 8|10:00am|nzd|official cash rate',
   };
 
   assert.equal(
-    getReleaseDedupeId(baseEvent),
-    'release:148862:actual:2.25%'
+    getReleaseDedupeId(htmlEvent),
+    'release:nzd:official cash rate:1783476000:actual:2.25%'
   );
+  assert.equal(getReleaseDedupeId(feedEvent), getReleaseDedupeId(htmlEvent));
   assert.equal(
-    getReleaseDedupeId({ ...baseEvent, actual: '2.50%' }),
-    'release:148862:actual:2.50%'
+    getReleaseDedupeId({ ...htmlEvent, actual: '2.50%' }),
+    'release:nzd:official cash rate:1783476000:actual:2.50%'
   );
-  assert.notEqual(
-    getReleaseDedupeId(baseEvent),
-    'release:148862'
-  );
-});
-
-test('parseMetricValue handles suffix multipliers', () => {
-  assert.equal(parseMetricValue('42K').value, 42000);
-  assert.equal(parseMetricValue('-1.5B').value, -1500000000);
-  assert.equal(parseMetricValue('0.4%').value, 0.4);
-  assert.equal(parseMetricValue('—'), null);
-});
-
-test('getSurpriseText compares actual and forecast', () => {
-  const surprise = getSurpriseText({
-    actual: '256K',
-    forecast: '180K',
-  });
-
-  assert.match(surprise, /Higher than forecast/);
-  assert.match(surprise, /\+76K/);
 });

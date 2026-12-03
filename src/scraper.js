@@ -3,7 +3,6 @@ const moment = require('moment-timezone');
 require('dotenv').config({ quiet: true });
 
 const { config } = require('./config');
-const { recordScrape } = require('./status');
 
 const BASE = config.baseUrl;
 const TARGET_TZ = config.targetTz;
@@ -321,7 +320,6 @@ const fetchPublicCalendarFeed = async () => {
 const createCalendarFetcher = ({
   requestHtml = async (options) => (await import('got-scraping')).gotScraping(options),
   loadFeed = fetchPublicCalendarFeed,
-  record = recordScrape,
 } = {}) => {
   const successfulCalendarCache = new Map();
   return async (dateQuery = '', options = {}) => {
@@ -379,7 +377,6 @@ const createCalendarFetcher = ({
           source: publicFeed ? 'html+public-feed' : 'html',
           ok: true,
         };
-        record(metadata);
         return { ...metadata, events, partial, authoritative: !partial, requestStartedAt, fetchedAt: Date.now() };
       } catch (error) {
         lastFailure = error;
@@ -397,7 +394,6 @@ const createCalendarFetcher = ({
         source: 'public-feed',
         ok: true,
       };
-      record(metadata);
       return { ...metadata, events: feedEvents, authoritative: false, requestStartedAt: publicFeed.fetchedAt || requestStartedAt, fetchedAt: publicFeed.fetchedAt || Date.now() };
     }
 
@@ -419,17 +415,14 @@ const createCalendarFetcher = ({
       ok: false,
       error: errorMessage,
     };
-    record(metadata);
     return { ...metadata, events: cachedEvents || [], authoritative: false, stale: true, requestStartedAt };
   };
 };
 
 const fetchCalendarSnapshot = createCalendarFetcher();
-const fetchCalendar = async (dateQuery = '', options = {}) => (await fetchCalendarSnapshot(dateQuery, options)).events;
 
 module.exports = {
   classifyCalendarResponse,
-  fetchCalendar,
   fetchCalendarSnapshot,
   createCalendarFetcher,
   mergeCalendarEvents,

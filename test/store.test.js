@@ -9,17 +9,6 @@ process.env.STORE_PATH = path.join(storeDir, 'store.json');
 
 const store = require('../src/store');
 
-test('QOL state persists without overwriting existing release dedupe', () => {
-  store.markSent('qol-baseline');
-  assert.equal(typeof store.saveQolState, 'function');
-  store.saveQolState({ chats: { '1': { pauseUntil: 2000 } }, records: {} });
-  assert.equal(store.getQolState().chats['1'].pauseUntil, 2000);
-  assert.equal(store.hasSent('qol-baseline'), true);
-  const copy = store.getQolState();
-  copy.chats['1'].pauseUntil = 0;
-  assert.equal(store.getQolState().chats['1'].pauseUntil, 2000);
-});
-
 test('store normalizes sent event ids and avoids duplicates', () => {
   assert.equal(store.hasSent(123), false);
   assert.equal(store.markSent(123), true);
