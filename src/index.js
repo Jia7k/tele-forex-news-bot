@@ -1,5 +1,6 @@
 require('dotenv').config({ quiet: true });
 
+const http = require('node:http');
 const defaultSchedule = require('node-schedule');
 const moment = require('moment-timezone');
 
@@ -409,17 +410,35 @@ const loadAndSchedule = async ({
   }
 
   cancelStaleManagedJobs(scheduler, activeJobNames);
+  return { eventCount: events.length };
 };
+
+const createHealthServer = () => http.createServer((req, res) => {
+  const pathname = (req.url || '/').split('?')[0];
+  if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/' || pathname === '/health')) {
+    const body = JSON.stringify({ status: 'ok' });
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(body),
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'application/json' });
+  res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not found' }));
+});
 
 let scheduleRefreshInProgress = false;
 const refreshSchedule = async (deps = {}) => {
-  if (scheduleRefreshInProgress) return;
+  if (scheduleRefreshInProgress) return { eventCount: 0 };
   scheduleRefreshInProgress = true;
 
   try {
-    await loadAndSchedule(deps);
+    return await loadAndSchedule(deps);
   } catch (err) {
     console.error('Schedule refresh failed:', err);
+    return { eventCount: 0 };
   } finally {
     scheduleRefreshInProgress = false;
   }
@@ -433,15 +452,26 @@ const start = async () => {
     console.log(`Cleaned ${cleanedSentEvents} sent release dedupe entr${cleanedSentEvents === 1 ? 'y' : 'ies'}.`);
   }
 
+  const server = createHealthServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(config.port, '0.0.0.0', resolve);
+  });
+  console.log(`Health server listening on port ${config.port}`);
+
   const shutdown = async () => {
     await defaultSchedule.gracefulShutdown();
+    await new Promise((resolve) => server.close(resolve));
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
   scheduleDailySummary();
-  await refreshSchedule();
+  const initial = await refreshSchedule();
+  if (initial.eventCount === 0) {
+    setTimeout(() => refreshSchedule(), 2 * 60 * 1000).unref();
+  }
 
   const midnightRule = new defaultSchedule.RecurrenceRule();
   midnightRule.tz = config.targetTz;
@@ -463,6 +493,7 @@ if (require.main === module) {
 
 module.exports = {
   buildEventsReport,
+  createHealthServer,
   filterEvents,
   getTargetDateInfo,
   loadAndSchedule,

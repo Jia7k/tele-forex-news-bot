@@ -6,8 +6,9 @@ const { config } = require('./config');
 
 const BASE = config.baseUrl;
 const TARGET_TZ = config.targetTz;
-const PUBLIC_FEED_CACHE_TTL_MS = 30 * 1000;
-let publicFeedCache = null;
+const PUBLIC_FEED_CACHE_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_FEED_COOLDOWN_MIN_MS = 60 * 1000;
+const PUBLIC_FEED_COOLDOWN_MAX_MS = 5 * 60 * 1000;
 
 const normalizeText = (text) => (
   text === null || text === undefined ? '' : String(text)
@@ -292,30 +293,65 @@ const mergeCalendarEvents = (baseEvents, enrichedEvents) => {
   return mergedEvents;
 };
 
-const fetchPublicCalendarFeed = async () => {
-  const now = Date.now();
-  if (publicFeedCache && now - publicFeedCache.fetchedAt < PUBLIC_FEED_CACHE_TTL_MS) {
-    return publicFeedCache;
-  }
-
-  const url = config.publicCalendarFeedUrl;
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(30000),
-    headers: {
-      Accept: 'application/json',
-      'Cache-Control': 'no-cache',
-      Pragma: 'no-cache',
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Forex Factory public feed returned HTTP ${response.status}`);
-  }
-
-  const events = parsePublicCalendarFeed(await response.text());
-  publicFeedCache = { fetchedAt: Date.now(), url, events };
-  return publicFeedCache;
+const parseRetryAfterMs = (headerValue) => {
+  const seconds = Number(headerValue);
+  if (!Number.isFinite(seconds) || seconds <= 0) return PUBLIC_FEED_COOLDOWN_MIN_MS;
+  return Math.min(Math.max(seconds * 1000, PUBLIC_FEED_COOLDOWN_MIN_MS), PUBLIC_FEED_COOLDOWN_MAX_MS);
 };
+
+const createPublicFeedLoader = ({
+  fetchImpl = fetch,
+  now = () => Date.now(),
+  url = config.publicCalendarFeedUrl,
+} = {}) => {
+  let cache = null;
+  let cooldownUntil = 0;
+  let lastError = null;
+
+  return async () => {
+    const currentTime = now();
+    if (cache && currentTime - cache.fetchedAt < PUBLIC_FEED_CACHE_TTL_MS) {
+      return cache;
+    }
+
+    if (currentTime < cooldownUntil) {
+      if (cache) return cache;
+      throw lastError || new Error('Forex Factory public feed cooldown active');
+    }
+
+    try {
+      const response = await fetchImpl(url, {
+        signal: AbortSignal.timeout(30000),
+        headers: {
+          Accept: 'application/json',
+        },
+      });
+
+      if (!response.ok) {
+        const retryAfterHeader = response.headers?.get?.('retry-after');
+        cooldownUntil = now() + (response.status === 429 ?
+          parseRetryAfterMs(retryAfterHeader) :
+          PUBLIC_FEED_COOLDOWN_MIN_MS);
+        throw new Error(`Forex Factory public feed returned HTTP ${response.status}`);
+      }
+
+      const events = parsePublicCalendarFeed(await response.text());
+      cache = { fetchedAt: now(), url, events };
+      cooldownUntil = 0;
+      lastError = null;
+      return cache;
+    } catch (error) {
+      lastError = error;
+      if (now() >= cooldownUntil) {
+        cooldownUntil = now() + PUBLIC_FEED_COOLDOWN_MIN_MS;
+      }
+      if (cache) return cache;
+      throw error;
+    }
+  };
+};
+
+const fetchPublicCalendarFeed = createPublicFeedLoader();
 
 const createCalendarFetcher = ({
   requestHtml = async (options) => (await import('got-scraping')).gotScraping(options),
@@ -425,6 +461,7 @@ module.exports = {
   classifyCalendarResponse,
   fetchCalendarSnapshot,
   createCalendarFetcher,
+  createPublicFeedLoader,
   mergeCalendarEvents,
   parseCalendarHtml,
   parsePublicCalendarFeed,

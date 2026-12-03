@@ -7,6 +7,7 @@ const {
   parsePublicCalendarFeed,
   mergeCalendarEvents,
   createCalendarFetcher,
+  createPublicFeedLoader,
 } = require('../src/scraper');
 
 test('snapshot metadata belongs to each request and blocked requests never become authoritative empty calendars', async () => {
@@ -179,4 +180,59 @@ test('parseCalendarHtml captures embedded Forex Factory dateline by event id', (
   const { events } = parseCalendarHtml(html, 'jul9.2026');
 
   assert.equal(events[0].timestamp, 1783641000);
+});
+
+test('createPublicFeedLoader suppresses repeat requests during 429 cooldown and recovers afterward', async () => {
+  let currentTime = 1_000_000;
+  let fetchCalls = 0;
+  let status = 429;
+  const loader = createPublicFeedLoader({
+    now: () => currentTime,
+    url: 'https://example.test/feed.json',
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      if (status === 429) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: (name) => (name.toLowerCase() === 'retry-after' ? '90' : null) },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify([{
+          title: 'CPI m/m',
+          country: 'USD',
+          date: '2026-09-09T08:30:00-04:00',
+          impact: 'High',
+          forecast: '0.3%',
+          previous: '0.2%',
+        }]),
+      };
+    },
+  });
+
+  await assert.rejects(() => loader(), /HTTP 429/);
+  assert.equal(fetchCalls, 1);
+
+  // Subsequent calls within the 90s cooldown must not hit the network again.
+  currentTime += 30_000;
+  await assert.rejects(() => loader(), /HTTP 429/);
+  await assert.rejects(() => loader(), /HTTP 429/);
+  assert.equal(fetchCalls, 1);
+
+  // After cooldown expires, a successful fetch populates the cache.
+  status = 200;
+  currentTime += 65_000;
+  const loaded = await loader();
+  assert.equal(fetchCalls, 2);
+  assert.equal(loaded.events.length, 1);
+
+  // If a later refresh hits 429 after the 5-minute TTL, stale cache is reused.
+  status = 429;
+  currentTime += 6 * 60 * 1000;
+  const stale = await loader();
+  assert.equal(fetchCalls, 3);
+  assert.equal(stale.events.length, 1);
 });

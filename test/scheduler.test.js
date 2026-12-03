@@ -1,9 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { once } = require('node:events');
 const moment = require('moment-timezone');
 
 const {
   buildEventsReport,
+  createHealthServer,
   filterEvents,
   getTargetDateInfo,
   loadAndSchedule,
@@ -149,7 +151,8 @@ test('loadAndSchedule sends pre-release warning, retries result until actual arr
     appConfig,
   };
 
-  await loadAndSchedule(deps);
+  const result = await loadAndSchedule(deps);
+  assert.equal(result.eventCount, 2);
 
   assert.ok(fetchCalls.every((call) => call.options?.cacheBust === true));
   const warningKey = 'warning-2026-09-09T12:30:00.000Z';
@@ -230,4 +233,23 @@ test('loadAndSchedule stops after configured resultRetryAttempts when actual rem
   // 3 retry queries * (1 initial + 2 retries) = 9 fetchSnapshot calls inside the result job.
   assert.equal(retryScrapeCalls, 9);
   assert.equal(sent.length, 0);
+});
+
+test('createHealthServer responds 200 ok on / and /health and 404 elsewhere', async (t) => {
+  const server = createHealthServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const healthRes = await fetch(`${baseUrl}/health`);
+  assert.equal(healthRes.status, 200);
+  assert.deepEqual(await healthRes.json(), { status: 'ok' });
+
+  const rootRes = await fetch(`${baseUrl}/`);
+  assert.equal(rootRes.status, 200);
+  assert.deepEqual(await rootRes.json(), { status: 'ok' });
+
+  const missingRes = await fetch(`${baseUrl}/unknown`);
+  assert.equal(missingRes.status, 404);
 });

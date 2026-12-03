@@ -37,6 +37,7 @@ TELEGRAM_MODE=disabled npm start
 | `TELEGRAM_BOT_TOKEN` | Yes | | Telegram bot token (`TELEGRAM_TOKEN` also supported). |
 | `TELEGRAM_CHAT_ID` | Yes | | Target Telegram chat ID (`CHAT_ID` also supported). |
 | `TARGET_TZ` | No | `Asia/Singapore` | IANA timezone for parsing, formatting, and scheduling. |
+| `PORT` | No | `3000` | HTTP port bound on `0.0.0.0` for `/` and `/health` checks. |
 | `TELEGRAM_MODE` | No | enabled | Set to `disabled` to skip Telegram delivery. |
 | `TELEGRAM_SEND_RETRY_ATTEMPTS` | No | `2` | Retries on transient Telegram API failures. |
 | `TELEGRAM_SEND_RETRY_DELAY_SECONDS` | No | `2` | Delay between Telegram send retries. |

@@ -31,6 +31,7 @@ const targetTz = process.env.TARGET_TZ || 'Asia/Singapore';
 const config = {
   baseUrl: process.env.BASE_URL || 'https://www.forexfactory.com',
   publicCalendarFeedUrl: process.env.PUBLIC_CALENDAR_FEED_URL || 'https://nfs.faireconomy.media/ff_calendar_thisweek.json',
+  port: parseInteger('PORT', 3000, { min: 1, max: 65535 }),
   targetTz,
   scrapeDelaySeconds: parseInteger('SCRAPE_DELAY_SECONDS', 5, { min: 0 }),
   resultRetryAttempts: parseInteger('RESULT_RETRY_ATTEMPTS', 60, { min: 0 }),

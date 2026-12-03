@@ -85,3 +85,11 @@ test('validateConfig requires token, chat id, and valid TARGET_TZ', () => {
   });
   assert.doesNotThrow(() => valid.validateConfig());
 });
+
+test('PORT defaults to 3000 and accepts custom port numbers', () => {
+  const defaultPort = loadConfigFresh({ PORT: undefined });
+  assert.equal(defaultPort.config.port, 3000);
+
+  const customPort = loadConfigFresh({ PORT: '10000' });
+  assert.equal(customPort.config.port, 10000);
+});
